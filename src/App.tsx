@@ -47,6 +47,13 @@ function App() {
     } catch {}
     return {};
   });
+  const [targetSkinSelection, setTargetSkinSelection] = useState<Record<string, number>>(() => {
+    try {
+      const raw = localStorage.getItem("zushi_target_skin_selection");
+      if (raw) return JSON.parse(raw) as Record<string, number>;
+    } catch {}
+    return {};
+  });
   const [appVersion, setAppVersion] = useState("");
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
@@ -91,19 +98,28 @@ function App() {
 
   const handleApply = useCallback(() => {
     const skinPaths: string[] = [];
+    const targetSkinNums: number[] = [];
     for (const [championName, skinName] of Object.entries(skinSelection)) {
       const skin = dl.downloads.find(
         (d) => d.champion_name === championName && d.skin_name === skinName
       );
-      if (skin) skinPaths.push(skin.zip_path);
+      if (skin) {
+        skinPaths.push(skin.zip_path);
+        targetSkinNums.push(targetSkinSelection[championName] ?? 0);
+      }
     }
     const allPaths = [...skinPaths, ...customs.enabledPaths];
-    if (allPaths.length > 0) patcher.apply(allPaths);
-  }, [skinSelection, dl.downloads, customs.enabledPaths, patcher]);
+    if (allPaths.length > 0)
+      patcher.apply(allPaths, [...targetSkinNums, ...customs.enabledPaths.map(() => 0)]);
+  }, [skinSelection, targetSkinSelection, dl.downloads, customs.enabledPaths, patcher]);
 
   useEffect(() => {
     localStorage.setItem("zushi_skin_selection", JSON.stringify(skinSelection));
   }, [skinSelection]);
+
+  useEffect(() => {
+    localStorage.setItem("zushi_target_skin_selection", JSON.stringify(targetSkinSelection));
+  }, [targetSkinSelection]);
 
   const skinCount = Object.keys(skinSelection).length;
 
@@ -144,6 +160,8 @@ function App() {
           patcherActive={patcher.isActive}
           selection={skinSelection}
           onSelectionChange={setSkinSelection}
+          targetSelection={targetSkinSelection}
+          onTargetSelectionChange={setTargetSkinSelection}
           onDelete={dl.deleteSkin}
         />
       );

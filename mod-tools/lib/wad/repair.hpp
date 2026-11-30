@@ -13,4 +13,8 @@ namespace lol::wad {
     //
     // Returns the number of .bin files that were changed.
     auto repair_outdated_bins(Index& mod, Index const& game) -> std::size_t;
+
+    // Move a Rose skin package's Skin0 override to one official skin slot.
+    // The slot's own game bin supplies the canonical object identities.
+    auto retarget_skin_bin(Index& mod, Index const& game, unsigned target_skin_num) -> void;
 }

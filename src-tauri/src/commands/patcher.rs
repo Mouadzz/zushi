@@ -78,7 +78,7 @@ pub fn apply_skin(
     state: State<'_, Arc<Mutex<AppState>>>,
     zip_path: String,
 ) -> Result<String, String> {
-    start_apply(app, vec![zip_path], state.inner().clone())
+    start_apply(app, vec![zip_path], vec![0], state.inner().clone())
 }
 
 #[tauri::command]
@@ -86,8 +86,9 @@ pub fn apply_skins(
     app: AppHandle,
     state: State<'_, Arc<Mutex<AppState>>>,
     zip_paths: Vec<String>,
+    target_skin_nums: Vec<u16>,
 ) -> Result<String, String> {
-    start_apply(app, zip_paths, state.inner().clone())
+    start_apply(app, zip_paths, target_skin_nums, state.inner().clone())
 }
 
 /// Validates inputs, sets status to Importing, spawns a background thread
@@ -95,10 +96,14 @@ pub fn apply_skins(
 fn start_apply(
     app: AppHandle,
     zip_paths: Vec<String>,
+    target_skin_nums: Vec<u16>,
     state: Arc<Mutex<AppState>>,
 ) -> Result<String, String> {
     if zip_paths.is_empty() {
         return Err("No skins selected".to_string());
+    }
+    if zip_paths.len() != target_skin_nums.len() {
+        return Err("Skin targets do not match selected mods".to_string());
     }
 
     let game_path = {
@@ -176,7 +181,7 @@ fn start_apply(
         }
 
         if let Err(e) =
-            do_apply_skins_bg(binary, base, game_path, zip_paths, state.clone(), gen, setup_guard)
+            do_apply_skins_bg(binary, base, game_path, zip_paths, target_skin_nums, state.clone(), gen, setup_guard)
         {
             if let Ok(mut s) = state.lock() {
                 if s.patcher_gen == gen {
@@ -196,6 +201,7 @@ fn do_apply_skins_bg(
     base: PathBuf,
     game_path: String,
     zip_paths: Vec<String>,
+    target_skin_nums: Vec<u16>,
     state: Arc<Mutex<AppState>>,
     gen: u64,
     setup_guard: MutexGuard<'static, ()>,
@@ -239,12 +245,14 @@ fn do_apply_skins_bg(
     }
 
     let mods_arg = format!("--mods:{}", mod_names.join("/"));
+    let targets_arg = format!("--targets:{}", target_skin_nums.iter().map(u16::to_string).collect::<Vec<_>>().join("/"));
     let mkoverlay_args = vec![
         "mkoverlay".into(),
         installed_dir.to_string_lossy().to_string(),
         overlay_dir.to_string_lossy().to_string(),
         format!("--game:{}", game_path),
         mods_arg,
+        targets_arg,
     ];
 
     run_mod_tools(&binary, &mkoverlay_args).map_err(|e| {

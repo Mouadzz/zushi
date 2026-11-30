@@ -184,7 +184,7 @@ static auto mod_import(fs::path src, fs::path dst, fs::path game, bool noTFT) ->
     tmp.move(dst);
 }
 
-static auto mod_mkoverlay(fs::path src, fs::path dst, fs::path game, fs::names mods, bool noTFT, bool ignoreConflict)
+static auto mod_mkoverlay(fs::path src, fs::path dst, fs::path game, fs::names mods, fs::names targets, bool noTFT, bool ignoreConflict)
     -> void {
     lol_trace_func(lol_trace_var("{}", src), lol_trace_var("{}", dst), lol_trace_var("{}", game));
     lol_throw_if(src.empty());
@@ -202,9 +202,22 @@ static auto mod_mkoverlay(fs::path src, fs::path dst, fs::path game, fs::names m
         blocked.insert(hash::Xxh64(subchunk_name));
     }
     auto mod_queue = std::vector<wad::Index>{};
+    auto target_nums = std::vector<unsigned>{};
+    for (auto const& target : targets) {
+        auto value = target.generic_string();
+        lol_throw_if_msg(value.empty() || value.find_first_not_of("0123456789") != std::string::npos,
+                         "Invalid target skin number: {}", value);
+        auto number = std::stoul(value);
+        lol_throw_if_msg(number > 999, "Target skin number out of range: {}", number);
+        target_nums.push_back((unsigned)number);
+    }
+    lol_throw_if_msg(!target_nums.empty() && target_nums.size() != std::distance(mods.begin(), mods.end()),
+                     "A target skin number is required for every mod");
 
     logi("Reading mods");
+    auto mod_number = std::size_t{};
     for (auto const& mod_name : mods) {
+        auto const target_num = target_nums.empty() ? 0u : target_nums[mod_number++];
         auto mod_index = wad::Index::from_mod_folder(src / mod_name);
         for (auto& [path_, mounted] : mod_index.mounts) {
             std::erase_if(mounted.archive.entries, [&](auto const& kvp) { return blocked.contains(kvp.first); });
@@ -221,6 +234,10 @@ static auto mod_mkoverlay(fs::path src, fs::path dst, fs::path game, fs::names m
         // Rose-packaged skins (LeagueSkins 16.23+) don't ship the game's own sound banks, only a list
         // of them to copy from the player's game WADs. Without this they play with no sound.
         wad::add_skin_sounds(mod_index, src / mod_name, game_index, game);
+
+        if (target_num != 0) {
+            wad::retarget_skin_bin(mod_index, game_index, target_num);
+        }
 
         // We have to resolve any conflicts inside mod itself
         mod_index.resolve_conflicts(mod_index, ignoreConflict);
@@ -321,7 +338,7 @@ static auto help(fs::path cmd) -> void {
         "copy <src> <dst> --game:<path> --noTFT",
         "export <src> <dst> --game:<path> --noTFT",
         "import <src> <dst> --game:<path> --noTFT",
-        "mkoverlay <modsdir> <overlay> --game:<path> --mods:<name1>/<name2>/<name3>... --noTFT --ignoreConflict",
+        "mkoverlay <modsdir> <overlay> --game:<path> --mods:<name1>/<name2>/<name3>... --targets:<0>/<skinNum>/... --noTFT --ignoreConflict",
         "runoverlay <overlay> <configfile> --game:<path> --opts:<none/configless>...",
         "help");
     lol_throw_msg("Bad command: {}", cmd);
@@ -377,6 +394,7 @@ int main(int argc, char** argv) {
                           dst,
                           flags["--game:"],
                           flags["--mods:"],
+                          flags["--targets:"],
                           flags.contains("--noTFT"),
                           flags.contains("--ignoreConflict"));
         } else if (cmd == "runoverlay") {

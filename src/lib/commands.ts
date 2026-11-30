@@ -21,8 +21,8 @@ export async function applySkin(zipPath: string): Promise<string> {
   return invoke<string>("apply_skin", { zipPath });
 }
 
-export async function applySkins(zipPaths: string[]): Promise<string> {
-  return invoke<string>("apply_skins", { zipPaths });
+export async function applySkins(zipPaths: string[], targetSkinNums: number[]): Promise<string> {
+  return invoke<string>("apply_skins", { zipPaths, targetSkinNums });
 }
 
 export async function stopPatcher(): Promise<void> {
@@ -71,7 +71,10 @@ export async function clearWorkDir(): Promise<void> {
   return invoke("clear_work_dir");
 }
 
-export async function importCustom(srcPath: string, name: string): Promise<{ name: string; file_path: string }> {
+export async function importCustom(
+  srcPath: string,
+  name: string
+): Promise<{ name: string; file_path: string }> {
   return invoke("import_custom", { srcPath, name });
 }
 

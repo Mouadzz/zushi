@@ -1,5 +1,6 @@
 #include <error.hpp>
 #include <hash/xxh64.hpp>
+#include <hash/fnv1a32.hpp>
 #include <io/file.hpp>
 #include <wad/repair.hpp>
 
@@ -509,4 +510,124 @@ auto wad::repair_outdated_bins(Index& mod, Index const& game) -> std::size_t {
         }
     }
     return repaired;
+}
+
+auto wad::retarget_skin_bin(Index& mod, Index const& game, unsigned target_skin_num) -> void {
+    lol_throw_if_msg(target_skin_num == 0 || target_skin_num > 999, "Invalid target skin number");
+    auto retargeted = false;
+
+    for (auto& [mount_name, mounted] : mod.mounts) {
+        // The downloaded skin archives use the champion's game WAD name, which
+        // is also the internal character name (for example MonkeyKing).
+        auto const base_path = fmt::format("DATA/Characters/{}/Skins/Skin0.bin", mount_name);
+        auto const target_path = fmt::format("DATA/Characters/{}/Skins/Skin{}.bin", mount_name, target_skin_num);
+        auto const base_hash = hash::Xxh64(base_path);
+        auto const target_hash = hash::Xxh64(target_path);
+        auto source = mounted.archive.entries.find(base_hash);
+        if (source == mounted.archive.entries.end()) continue;
+
+        auto const stock = game.find_by_mount_name(mount_name);
+        lol_throw_if_msg(!stock, "Could not find game WAD for {}", mount_name);
+        auto const stock_base = stock->archive.entries.find(base_hash);
+        auto const stock_target = stock->archive.entries.find(target_hash);
+        lol_throw_if_msg(stock_base == stock->archive.entries.end() || stock_target == stock->archive.entries.end(),
+                         "Official skin slot {} is not present for {}", target_skin_num, mount_name);
+
+        auto const source_bytes = prop_bytes(source->second);
+        auto const base_bytes = prop_bytes(stock_base->second);
+        auto const target_bytes = prop_bytes(stock_target->second);
+        lol_throw_if_msg(!source_bytes || !base_bytes || !target_bytes,
+                         "Could not read the skin property files for {}", mount_name);
+
+        // Only the PROP envelope is needed here. Some current skin bins contain
+        // value types the general repair parser does not yet know, so read the
+        // object table without interpreting their field payloads.
+        struct ObjectIdentity { std::uint32_t cls; std::uint32_t path; };
+        auto identities = [](std::string const& bytes) -> std::vector<ObjectIdentity> {
+            auto reader = Reader{bytes.data(), bytes.data() + bytes.size()};
+            if (reader.bytes(4) != "PROP") throw ParseError("not a PROP file");
+            auto const version = reader.num<std::uint32_t>();
+            if (version >= 2) {
+                auto const links = reader.num<std::uint32_t>();
+                for (std::uint32_t i = 0; i < links; ++i) reader.bytes(reader.num<std::uint16_t>());
+            }
+            auto const count = reader.num<std::uint32_t>();
+            lol_throw_if_msg(count > 100000, "Too many skin objects");
+            auto classes = std::vector<std::uint32_t>(count);
+            for (auto& cls : classes) cls = reader.num<std::uint32_t>();
+            auto result = std::vector<ObjectIdentity>{};
+            result.reserve(count);
+            for (auto const cls : classes) {
+                auto const size = reader.num<std::uint32_t>();
+                if (size < 4) throw ParseError("bad skin object size");
+                reader.need(size);
+                result.push_back({cls, reader.num<std::uint32_t>()});
+                reader.cur += size - 4;
+            }
+            if (reader.cur != reader.end) throw ParseError("skin object table size mismatch");
+            return result;
+        };
+        auto const source_objects = identities(*source_bytes);
+        auto const base_objects = identities(*base_bytes);
+        auto const target_objects = identities(*target_bytes);
+
+        // Match object identities against the installed game's base and target
+        // bins. A skin bin contains the skin entry and its resource resolver;
+        // asset paths continue to point at the downloaded skin's own files.
+        auto replacements = std::unordered_map<std::uint32_t, std::uint32_t>{};
+        for (auto const& object : source_objects) {
+            auto const count_class = [&](std::vector<ObjectIdentity> const& objects) {
+                return std::count_if(objects.begin(), objects.end(), [&](ObjectIdentity const& candidate) {
+                    return candidate.cls == object.cls;
+                });
+            };
+            if (count_class(base_objects) != 1 || count_class(target_objects) != 1) continue;
+            auto const old = std::find_if(base_objects.begin(), base_objects.end(), [&](ObjectIdentity const& candidate) {
+                return candidate.cls == object.cls;
+            });
+            auto const next = std::find_if(target_objects.begin(), target_objects.end(), [&](ObjectIdentity const& candidate) {
+                return candidate.cls == object.cls;
+            });
+            if (object.path == old->path && old->path != next->path) {
+                replacements.emplace(old->path, next->path);
+            }
+        }
+        auto const expected_base = (std::uint32_t)hash::Fnv1a32(fmt::format("Characters/{}/Skins/Skin0", mount_name));
+        auto const expected_target = (std::uint32_t)hash::Fnv1a32(fmt::format("Characters/{}/Skins/Skin{}", mount_name, target_skin_num));
+        lol_throw_if_msg(replacements.find(expected_base) == replacements.end() ||
+                             replacements.at(expected_base) != expected_target,
+                         "Skin slot identity could not be remapped for {}", mount_name);
+
+        auto out = *source_bytes;
+        // PROP hashes are four-byte little-endian values, including object
+        // names and links inside fields. Preserve every unknown field verbatim.
+        for (std::size_t offset = 0; offset + sizeof(std::uint32_t) <= out.size(); ++offset) {
+            auto value = std::uint32_t{};
+            std::memcpy(&value, out.data() + offset, sizeof(value));
+            if (auto found = replacements.find(value); found != replacements.end()) {
+                std::memcpy(out.data() + offset, &found->second, sizeof(found->second));
+                offset += sizeof(value) - 1;
+            }
+        }
+        // Rebuild the link table if the mod explicitly links the base bin.
+        auto reader = Reader{out.data() + 8, out.data() + out.size()};
+        auto const link_count = reader.num<std::uint32_t>();
+        auto rebuilt = std::string(out.data(), 12);
+        for (std::uint32_t i = 0; i < link_count; ++i) {
+            auto link = reader.bytes(reader.num<std::uint16_t>());
+            if (hash::Xxh64(link) == base_hash) link = target_path;
+            lol_throw_if_msg(link.size() > 65535, "Skin link is too long");
+            auto const size = (std::uint16_t)link.size();
+            rebuilt.append((char const*)&size, sizeof(size));
+            rebuilt += link;
+        }
+        rebuilt.append(reader.cur, reader.end);
+        out = std::move(rebuilt);
+        mounted.archive.entries.erase(source);
+        mounted.archive.entries.insert_or_assign(
+            target_hash,
+            EntryData::from_raw(io::Bytes::from_vector(std::vector<char>(out.begin(), out.end())), 0));
+        retargeted = true;
+    }
+    lol_throw_if_msg(!retargeted, "This mod has no default-skin bin to move to the selected skin slot");
 }

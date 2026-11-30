@@ -1,7 +1,18 @@
 import { useState, useEffect, useMemo } from "react";
 import { Layers, Check, Info, X, Search } from "lucide-react";
-import { splashUrl, findChampionByName, championAvatar } from "../hooks/useChampions";
-import { lookupSplashNum, lookupChromaInfo, ensureChromaInfo } from "../hooks/useSkinData";
+import {
+  splashUrl,
+  findChampionByName,
+  championAvatar,
+  ensureChampions,
+} from "../hooks/useChampions";
+import {
+  lookupSplashNum,
+  lookupChromaInfo,
+  ensureChromaInfo,
+  ensureSkinIds,
+  getSkinsGroupedForChampion,
+} from "../hooks/useSkinData";
 import type { DownloadedSkin } from "../types";
 
 function useChromaReady(): boolean {
@@ -34,6 +45,8 @@ interface MySkinsProps {
   patcherActive: boolean;
   selection: Selection;
   onSelectionChange: (selection: Selection) => void;
+  targetSelection: Record<string, number>;
+  onTargetSelectionChange: (selection: Record<string, number>) => void;
   onDelete: (championName: string, skinName: string) => Promise<void>;
 }
 
@@ -96,9 +109,30 @@ export default function MySkins({
   patcherActive,
   selection,
   onSelectionChange,
+  targetSelection,
+  onTargetSelectionChange,
   onDelete,
 }: MySkinsProps) {
   const chromaReady = useChromaReady(); // re-render once Community Dragon chroma data lands
+  const [skinIds, setSkinIds] = useState<Record<string, string> | null>(null);
+  const [championsReady, setChampionsReady] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    ensureChampions()
+      .then(() => {
+        if (!cancelled) setChampionsReady(true);
+      })
+      .catch(() => {});
+    ensureSkinIds()
+      .then((ids) => {
+        if (!cancelled) setSkinIds(ids);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const toggleSkin = (championName: string, skinName: string) => {
     if (patcherActive) return;
@@ -170,6 +204,25 @@ export default function MySkins({
     return query ? entries.filter(([champion]) => champion.toLowerCase().includes(query)) : entries;
   }, [grouped, search]);
 
+  const targetOptionsByChampion = useMemo(() => {
+    void chromaReady;
+    const options = new Map<string, { num: number; name: string }[]>();
+    if (!skinIds || !championsReady) return options;
+    for (const championName of grouped.keys()) {
+      const champion = findChampionByName(championName);
+      if (champion) {
+        options.set(
+          championName,
+          getSkinsGroupedForChampion(champion, skinIds).map(({ base }) => ({
+            num: base.num,
+            name: base.name,
+          }))
+        );
+      }
+    }
+    return options;
+  }, [grouped, skinIds, championsReady, chromaReady]);
+
   if (downloads.length === 0) {
     return (
       <div className="flex h-full flex-col">
@@ -226,8 +279,8 @@ export default function MySkins({
       <div className="bg-gold-400/8 border-gold-400/15 mx-4 mt-3 mb-1 flex items-start gap-2.5 rounded-lg border px-3 py-2.5">
         <Info size={14} strokeWidth={1.5} className="text-gold-400 mt-0.5 shrink-0" />
         <p className="text-ink-secondary text-xs leading-relaxed">
-          <span className="text-gold-400 font-medium">Keep the default skin</span> selected in
-          champion select. If you use a skin you already own, it will override your patched one.
+          Choose the skin to replace here, then click Apply. Select that same skin in champion
+          select before the game starts. Default skin keeps the usual behavior.
         </p>
       </div>
 
@@ -240,20 +293,47 @@ export default function MySkins({
           )}
           {filteredEntries.map(([champion, groups]) => {
             const selectedSkin = selection[champion];
+            const targetOptions = targetOptionsByChampion.get(champion) ?? [];
             const baseCount = groups.length;
             return (
               <div
                 key={champion}
                 className="border-border flex items-start gap-3 border-b px-4 py-3"
               >
-                <div className="flex w-32 shrink-0 items-center gap-2.5 pt-0.5">
-                  <ChampAvatar championName={champion} />
-                  <div className="min-w-0">
-                    <p className="text-ink truncate text-xs font-medium">{champion}</p>
-                    <p className="text-ink-muted truncate text-[10px]">
-                      {baseCount} {baseCount === 1 ? "skin" : "skins"}
-                    </p>
+                <div className="flex w-40 shrink-0 flex-col gap-2 pt-0.5">
+                  <div className="flex items-center gap-2.5">
+                    <ChampAvatar championName={champion} />
+                    <div className="min-w-0">
+                      <p className="text-ink truncate text-xs font-medium">{champion}</p>
+                      <p className="text-ink-muted truncate text-[10px]">
+                        {baseCount} {baseCount === 1 ? "skin" : "skins"}
+                      </p>
+                    </div>
                   </div>
+                  {selectedSkin && (
+                    <label className="text-ink-muted text-[10px]">
+                      Replace in League
+                      <select
+                        value={targetSelection[champion] ?? 0}
+                        onChange={(e) =>
+                          onTargetSelectionChange({
+                            ...targetSelection,
+                            [champion]: Number(e.target.value),
+                          })
+                        }
+                        disabled={patcherActive || !skinIds || targetOptions.length === 0}
+                        className="bg-charcoal-500 border-border text-ink mt-1 w-full rounded border px-1.5 py-1 text-[11px]"
+                        aria-label={`Skin to replace for ${champion}`}
+                      >
+                        <option value={0}>Default skin</option>
+                        {targetOptions.map((skin) => (
+                          <option key={skin.num} value={skin.num}>
+                            {skin.name}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
                 </div>
 
                 <div className="flex min-w-0 flex-1 flex-wrap gap-2">
@@ -315,7 +395,7 @@ export default function MySkins({
                                 style={{
                                   background: selectedChroma.colors[1]
                                     ? `linear-gradient(135deg, ${selectedChroma.colors[0]} 0% 50%, ${selectedChroma.colors[1]} 50% 100%)`
-                                    : selectedChroma.colors[0] ?? "var(--color-gold-400)",
+                                    : (selectedChroma.colors[0] ?? "var(--color-gold-400)"),
                                 }}
                                 title={`Chroma: ${selectedChroma.dl.skin_name}`}
                               />
@@ -367,16 +447,13 @@ export default function MySkins({
                                   title={`${c.dl.skin_name}\n(right-click to delete)`}
                                   className={[
                                     "ring-offset-charcoal-400 relative h-4 w-4 shrink-0 rounded-sm transition-all",
-                                    patcherActive
-                                      ? "cursor-default opacity-50"
-                                      : "cursor-pointer",
+                                    patcherActive ? "cursor-default opacity-50" : "cursor-pointer",
                                     isSel
                                       ? "ring-gold-400 ring-2 ring-offset-1"
                                       : "ring-charcoal-50/30 hover:ring-charcoal-50/60 ring-1",
                                   ].join(" ")}
                                   style={{
-                                    background:
-                                      bg ?? "var(--color-charcoal-300, #3a3a3a)",
+                                    background: bg ?? "var(--color-charcoal-300, #3a3a3a)",
                                   }}
                                 >
                                   {isSel && (

@@ -30,13 +30,13 @@ export function usePatcher() {
   }, []);
 
   const apply = useCallback(
-    async (zipPaths: string[]) => {
+    async (zipPaths: string[], targetSkinNums: number[]) => {
       if (zipPaths.length === 0) return;
       setError(null);
       setStatus("Importing");
       pollStatus();
       try {
-        await applySkins(zipPaths);
+        await applySkins(zipPaths, targetSkinNums);
       } catch (err) {
         setError(String(err));
         setStatus("Idle");
